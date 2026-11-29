@@ -15,6 +15,10 @@
 - 约束 `requirements.txt` 中 `pyotp>=2.9.0,<2.11.0`，规避上游 2.11+ 对 10 字节（80-bit）常用 Base32 密钥强行抛出 112-bit 截断异常的问题。
 - 补充 `tests/test_basic_auth.py` 中对 `/favicon.ico` 免鉴权访问的状态码断言。
 
+## [1.1.2] - 2026-11-29
+
+### Changed
+- Woodpecker 在推送镜像后，把本 tag 的 compose 同步到 `/opt/code/authenticator-toolkit` 并 `up -d --force-recreate`，使资源限制与日志滚动随发版自动生效。
 ## [1.1.1] - 2026-11-29
 
 ### Changed
