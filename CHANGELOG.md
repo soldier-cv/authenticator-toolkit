@@ -15,6 +15,11 @@
 - 约束 `requirements.txt` 中 `pyotp>=2.9.0,<2.11.0`，规避上游 2.11+ 对 10 字节（80-bit）常用 Base32 密钥强行抛出 112-bit 截断异常的问题。
 - 补充 `tests/test_basic_auth.py` 中对 `/favicon.ico` 免鉴权访问的状态码断言。
 
+## [1.1.1] - 2026-11-29
+
+### Changed
+- Docker Compose 补充 CPU / 内存限制与预留（上限 0.5 CPU / 256M），并启用 json-file 日志滚动（max-size=10m，max-file=3），避免容器日志无限占盘。
+
 ## [1.1.0] - 2026-10-16
 
 ### Added
