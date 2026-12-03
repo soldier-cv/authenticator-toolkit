@@ -1,6 +1,7 @@
 # Woodpecker CI — authenticator-toolkit
 # 触发策略：仅 tag (v*) 与 manual，日常 push 不构建
-# 链路：测试 -> 构建推镜像 -> 同步 compose 到 /opt/code/authenticator-toolkit 并 force-recreate
+# 链路：测试 -> 构建推镜像 -> 在部署目录 /opt/deploy/authenticator-toolkit 用 compose force-recreate
+# 部署产物（compose）在 /opt/deploy/authenticator-toolkit；代码仓只放代码
 when:
   - event: tag
     ref: refs/tags/v*
@@ -34,13 +35,13 @@ steps:
         docker push "100.64.0.88:5000/authenticator-toolkit:latest"
         docker logout 100.64.0.88:5000
 
-  # 同步本 tag 的 compose（含资源限制与日志滚动）到宿主运行目录并强制重建。
+  # 在部署目录强制重建（compose 真源在 /opt/deploy/authenticator-toolkit，不再从代码仓拷）。
   # 凭据仍只来自宿主 /home/xl/.hermes/.secrets/authenticator-toolkit.env，不进 CI。
   - name: deploy
     image: docker:26-cli
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - /opt/code/authenticator-toolkit:/opt/code/authenticator-toolkit
+      - /opt/deploy/authenticator-toolkit:/opt/deploy/authenticator-toolkit
     environment:
       REGISTRY_USER:
         from_secret: registry_user
@@ -50,9 +51,8 @@ steps:
       - |
         set -eu
         RELEASE_TAG=$${CI_COMMIT_TAG:-$${deploy_tag:-$${DEPLOY_TAG:-sha-$$(echo $${CI_COMMIT_SHA} | cut -c1-8)}}}
-        cp docker-compose.yml /opt/code/authenticator-toolkit/docker-compose.yml
         echo "$$REGISTRY_PASS" | docker login 100.64.0.88:5000 -u "$$REGISTRY_USER" --password-stdin
-        cd /opt/code/authenticator-toolkit
+        cd /opt/deploy/authenticator-toolkit
         IMAGE_TAG="$$RELEASE_TAG" docker compose up -d --force-recreate --remove-orphans
         docker logout 100.64.0.88:5000
         for i in $$(seq 1 20); do

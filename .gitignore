@@ -42,3 +42,7 @@ credentials.json
 
 # Docker
 qrCodes/
+
+# 部署产物（compose/.env）在 /opt/deploy/<proj>，不进代码仓
+.env
+.env.local
