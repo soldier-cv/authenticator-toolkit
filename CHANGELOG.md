@@ -12,6 +12,7 @@
 - 补齐内网 CI 流水线 `.woodpecker.yml`（自动化测试与 Docker 镜像构建推送）。
 
 ### Changed
+- 内网入口取消 HTTP Basic Auth。
 - 约束 `requirements.txt` 中 `pyotp>=2.9.0,<2.11.0`，规避上游 2.11+ 对 10 字节（80-bit）常用 Base32 密钥强行抛出 112-bit 截断异常的问题。
 - 补充 `tests/test_basic_auth.py` 中对 `/favicon.ico` 免鉴权访问的状态码断言。
 

@@ -1,15 +1,12 @@
 import os
 import sys
 import subprocess
-import base64
 import pytest
 import pyotp
 
-# Ensure test credentials and test db exist in environment before importing app
-TEST_USER = os.environ.get('TOTP_ACCESS_USER', 'admin')
-TEST_PASSWORD = os.environ.get('TOTP_ACCESS_PASSWORD', 'test_auth_pwd_998')
-os.environ.setdefault('TOTP_ACCESS_USER', TEST_USER)
-os.environ.setdefault('TOTP_ACCESS_PASSWORD', TEST_PASSWORD)
+# 入口不设应用层口令。测试进程自身也不注入访问口令。
+os.environ.pop('TOTP_ACCESS_PASSWORD', None)
+os.environ.pop('TOTP_ACCESS_PASSWORD_HASH', None)
 os.environ.setdefault('RATE_LIMIT_DB', '/tmp/authtk_test_usage.db')
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -19,6 +16,13 @@ if REPO_ROOT not in sys.path:
 import app as app_module
 from app import app
 
+FORGED_AUTHORIZATION = {'Authorization': 'Basic forged'}
+SOURCE_MARKERS = (
+    b'class RateLimiter',
+    b'def decode_migration_payload',
+    b'def generate_batch',
+)
+
 
 @pytest.fixture
 def client():
@@ -27,123 +31,99 @@ def client():
         yield client
 
 
-@pytest.fixture
-def auth_headers():
-    token = base64.b64encode(f"{TEST_USER}:{TEST_PASSWORD}".encode('utf-8')).decode('ascii')
-    return {'Authorization': f'Basic {token}'}
+def _assert_no_auth_challenge(res, where):
+    assert res.status_code != 401, where
+    assert 'WWW-Authenticate' not in res.headers, where
+    body = res.data.decode('utf-8', errors='ignore')
+    assert 'authentication required' not in body, where
 
 
-def test_unconfigured_password_fails_closed():
-    """断言未配置口令/哈希时，模块加载立即拒绝启动并报错到 stderr (fail-closed)。"""
-    # 场景 1: 完全不提供环境变量
-    env_clean = os.environ.copy()
-    env_clean.pop('TOTP_ACCESS_PASSWORD', None)
-    env_clean.pop('TOTP_ACCESS_PASSWORD_HASH', None)
+def test_routes_without_authorization_are_open(client):
+    """不带 Authorization 时四个业务路由可访问，且不返回 401 / 认证挑战头。"""
+    index = client.get('/')
+    _assert_no_auth_challenge(index, 'GET /')
+    assert index.status_code == 200
+    html = index.data.decode('utf-8').lower()
+    assert '<!doctype html' in html or '<html' in html
 
-    res = subprocess.run(
-        [sys.executable, "-c", "import app"],
-        capture_output=True,
-        text=True,
-        env=env_clean,
-        cwd=REPO_ROOT
-    )
-    assert res.returncode != 0, "未配置口令时，退出码必须非 0"
-    assert "fail-closed" in res.stderr, "stderr 必须包含 fail-closed 提示"
+    decode = client.post('/decode', data={'uri': 'not-a-migration-uri'})
+    _assert_no_auth_challenge(decode, 'POST /decode')
+    assert decode.status_code == 400
+    assert 'otpauth-migration://' in decode.get_json().get('error', '')
 
-    # 场景 2: 提供空字符串
-    env_empty = os.environ.copy()
-    env_empty['TOTP_ACCESS_PASSWORD'] = ''
-    env_empty['TOTP_ACCESS_PASSWORD_HASH'] = ''
-
-    res_empty = subprocess.run(
-        [sys.executable, "-c", "import app"],
-        capture_output=True,
-        text=True,
-        env=env_empty,
-        cwd=REPO_ROOT
-    )
-    assert res_empty.returncode != 0, "口令为空字符串时，退出码必须非 0"
-    assert "fail-closed" in res_empty.stderr, "stderr 必须包含 fail-closed 提示"
-
-
-def test_unauthenticated_requests_return_401(client):
-    """断言所有业务路由在无凭证时均返回 401 且包含 WWW-Authenticate 挑战头。"""
-    protected_endpoints = [
-        ('GET', '/'),
-        ('POST', '/decode'),
-        ('POST', '/generate'),
-        ('POST', '/generate/batch')
-    ]
-
-    for method, path in protected_endpoints:
-        if method == 'GET':
-            res = client.get(path)
-        else:
-            res = client.post(path)
-
-        assert res.status_code == 401, f"{method} {path} 未鉴权时必须返回 401"
-        assert res.headers.get('WWW-Authenticate') == 'Basic realm="Authenticator Toolkit"'
-        json_data = res.get_json()
-        assert json_data == {'error': 'authentication required'}
-        assert TEST_PASSWORD not in res.data.decode('utf-8', errors='ignore')
-
-
-def test_wrong_credentials_timing_and_byte_identical_401(client):
-    """断言错误口令与错误用户名均返回 401 且响应逐字节一致，不泄露账号存在性。"""
-    auth_wrong_pwd = "Basic " + base64.b64encode(f"{TEST_USER}:definitely_wrong_pwd".encode('utf-8')).decode('ascii')
-    auth_wrong_user = "Basic " + base64.b64encode(f"nonexistent_user:{TEST_PASSWORD}".encode('utf-8')).decode('ascii')
-
-    # GET / 路由测试
-    r_wrong_pwd = client.get('/', headers={'Authorization': auth_wrong_pwd})
-    r_wrong_user = client.get('/', headers={'Authorization': auth_wrong_user})
-
-    assert r_wrong_pwd.status_code == 401
-    assert r_wrong_user.status_code == 401
-    assert r_wrong_pwd.data == r_wrong_user.data, "错误口令与错误用户名的响应体必须逐字节一致"
-    assert r_wrong_pwd.headers.get('WWW-Authenticate') == r_wrong_user.headers.get('WWW-Authenticate')
-
-    # POST /generate 路由测试
-    r_post_wrong_pwd = client.post('/generate', json={"secret": "JBSWY3DPEHPK3PXP"}, headers={'Authorization': auth_wrong_pwd})
-    r_post_wrong_user = client.post('/generate', json={"secret": "JBSWY3DPEHPK3PXP"}, headers={'Authorization': auth_wrong_user})
-
-    assert r_post_wrong_pwd.status_code == 401
-    assert r_post_wrong_user.status_code == 401
-    assert r_post_wrong_pwd.data == r_post_wrong_user.data, "POST 端点上两者响应体必须逐字节一致"
-
-
-def test_authenticated_requests_succeed(client, auth_headers):
-    """断言正确凭证下业务端点均可正常访问且计算结果与 pyotp 一致。"""
-    # 1. 访问首页
-    r_index = client.get('/', headers=auth_headers)
-    assert r_index.status_code == 200
-    assert "<!doctype html" in r_index.data.decode('utf-8').lower() or "<html" in r_index.data.decode('utf-8').lower()
-
-    # 2. 单个 TOTP 生成
-    secret = "JBSWY3DPEHPK3PXP"
-    r_gen = client.post('/generate', json={"secret": secret}, headers=auth_headers)
-    assert r_gen.status_code == 200
-    gen_data = r_gen.get_json()
-    assert 'code' in gen_data
-    expected_code = pyotp.TOTP(secret).now()
-    assert gen_data['code'] == expected_code
+    secret = 'JBSWY3DPEHPK3PXP'
+    expected = pyotp.TOTP(secret).now()
+    generated = client.post('/generate', json={'secret': secret})
+    _assert_no_auth_challenge(generated, 'POST /generate')
+    assert generated.status_code == 200
+    gen_data = generated.get_json()
+    assert gen_data['code'] == expected
     assert gen_data['digits'] == 6
     assert gen_data['algorithm'] == 'SHA1'
 
-    # 3. 批量 TOTP 生成
-    r_batch = client.post('/generate/batch', json={"items": [{"secret": secret}]}, headers=auth_headers)
-    assert r_batch.status_code == 200
-    batch_data = r_batch.get_json()
-    assert len(batch_data['results']) == 1
-    assert batch_data['results'][0]['code'] == expected_code
+    batch = client.post('/generate/batch', json={'items': [{'secret': secret}]})
+    _assert_no_auth_challenge(batch, 'POST /generate/batch')
+    assert batch.status_code == 200
+    results = batch.get_json()['results']
+    assert len(results) == 1
+    assert results[0]['code'] == expected
+
+
+def test_forged_authorization_is_ignored(client):
+    """伪造 Basic 头被忽略，首页仍是 200，不当成失败登录。"""
+    plain = client.get('/')
+    forged = client.get('/', headers=FORGED_AUTHORIZATION)
+    _assert_no_auth_challenge(forged, 'GET / forged')
+    assert forged.status_code == 200
+    assert forged.data == plain.data
+
+    secret = 'JBSWY3DPEHPK3PXP'
+    generated = client.post('/generate', json={'secret': secret}, headers=FORGED_AUTHORIZATION)
+    _assert_no_auth_challenge(generated, 'POST /generate forged')
+    assert generated.status_code == 200
+    assert generated.get_json()['code'] == pyotp.TOTP(secret).now()
+
+    decode = client.post('/decode', headers=FORGED_AUTHORIZATION)
+    _assert_no_auth_challenge(decode, 'POST /decode forged')
+    batch = client.post('/generate/batch', json={'items': []}, headers=FORGED_AUTHORIZATION)
+    _assert_no_auth_challenge(batch, 'POST /generate/batch forged')
+
+
+def test_import_without_password_exits_zero():
+    """清空访问口令变量后 import app，进程退出码为 0。"""
+    def run_import(env):
+        env['RATE_LIMIT_DB'] = '/tmp/authtk_import_usage.db'
+        return subprocess.run(
+            [sys.executable, '-c', 'import app'],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=REPO_ROOT,
+        )
+
+    unset = os.environ.copy()
+    unset.pop('TOTP_ACCESS_PASSWORD', None)
+    unset.pop('TOTP_ACCESS_PASSWORD_HASH', None)
+    res_unset = run_import(unset)
+    assert res_unset.returncode == 0, res_unset.stderr
+    assert 'fail-closed' not in res_unset.stderr
+
+    empty = os.environ.copy()
+    empty['TOTP_ACCESS_PASSWORD'] = ''
+    empty['TOTP_ACCESS_PASSWORD_HASH'] = ''
+    res_empty = run_import(empty)
+    assert res_empty.returncode == 0, res_empty.stderr
+    assert 'fail-closed' not in res_empty.stderr
 
 
 def test_health_endpoint_unauthenticated_and_no_leak(client):
-    """断言 /health 免鉴权 200，且响应键集合不包含敏感字段。"""
+    """断言 /health 200，且响应键集合不包含敏感字段。"""
     res = client.get('/health')
     assert res.status_code == 200
+    assert 'WWW-Authenticate' not in res.headers
     data = res.get_json()
-    assert "status" in data
-    assert "rate_limiter" in data
+    assert 'status' in data
+    assert 'rate_limiter' in data
 
     forbidden_substrings = ['secret', 'token', 'password', 'key']
 
@@ -161,41 +141,32 @@ def test_health_endpoint_unauthenticated_and_no_leak(client):
     assert_no_sensitive_keys(data)
 
 
-def test_rate_limiter_functional_regression(client, auth_headers):
-    """断言限流器保持正常工作（超限返回 429）。"""
+def test_rate_limiter_functional_regression(client):
+    """去掉登录后，同一 IP 打满每日限额，/decode 仍返回 429。"""
     assert app_module.rate_limiter is not None
     assert app_module.DAILY_LIMIT == int(os.environ.get('RATE_LIMIT_DAILY', 50))
 
-    # 使用独立 IP 模拟超出限制
-    test_ip = "198.51.100.42"
+    test_ip = '198.51.100.42'
     for _ in range(app_module.DAILY_LIMIT):
         app_module.rate_limiter.check_and_record(test_ip)
 
     res = client.post(
         '/decode',
-        headers={**auth_headers, 'X-Forwarded-For': test_ip},
+        headers={'X-Forwarded-For': test_ip},
         data={'uri': 'otpauth-migration://offline?data=test'}
     )
     assert res.status_code == 429
+    assert 'WWW-Authenticate' not in res.headers
     data = res.get_json()
-    assert "Daily limit reached" in data.get('error', '')
+    assert 'Daily limit reached' in data.get('error', '')
 
 
-def test_defensive_cleared_hash_fails_closed():
-    """断言防御性双保险：运行期若 _EXPECTED_HASH 为空直接拒绝鉴权。"""
-    orig_hash = app_module._EXPECTED_HASH
-    try:
-        app_module._EXPECTED_HASH = None
-        assert app_module.verify_password(TEST_USER, TEST_PASSWORD) is False
-    finally:
-        app_module._EXPECTED_HASH = orig_hash
-
-
-def test_favicon_unauthenticated(client, auth_headers):
-    """断言 /favicon.ico 与 /favicon.svg 免鉴权 200，且路径穿越不泄露源码。"""
+def test_favicon_and_path_traversal(client):
+    """断言 /favicon.ico 与 /favicon.svg 仍为 200，路径穿越不返回源码。"""
     res = client.get('/favicon.ico')
     assert res.status_code == 200
     assert res.status_code != 401
+    assert 'WWW-Authenticate' not in res.headers
     assert 'image' in res.content_type
     assert 'html' not in res.content_type
     assert not res.data.lstrip().lower().startswith(b'<html')
@@ -206,11 +177,12 @@ def test_favicon_unauthenticated(client, auth_headers):
     svg = client.get('/favicon.svg')
     assert svg.status_code == 200
     assert svg.status_code != 401
+    assert 'WWW-Authenticate' not in svg.headers
     assert svg.content_type.startswith('image/svg+xml')
     assert b'<svg' in svg.data[:200]
     assert b'<html' not in svg.data.lower()
 
-    page = client.get('/', headers=auth_headers)
+    page = client.get('/')
     html = page.data.decode('utf-8')
     assert '<link rel="icon" type="image/svg+xml" href="/favicon.svg">' in html
     assert 'href="/favicon.ico"' in html
@@ -226,8 +198,9 @@ def test_favicon_unauthenticated(client, auth_headers):
     for path in probes:
         leaked = client.get(path)
         body = leaked.data
-        assert b'def verify_password' not in body, path
-        assert b'TOTP_ACCESS_PASSWORD' not in body, path
+        assert 'WWW-Authenticate' not in leaked.headers, path
+        for marker in SOURCE_MARKERS:
+            assert marker not in body, path
         assert b'root:x:' not in body, path
         if leaked.status_code == 200:
             ctype = leaked.content_type or ''

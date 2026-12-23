@@ -18,10 +18,10 @@ Google Authenticator 导出数据解码与 TOTP 动态码生成 Web 工具，基
 
 ## 2. 硬规则
 
-1. **访问鉴权强制 Fail-Closed（严禁无口令启动）**
-   - 理由: 本工具涉及 2FA 核心密钥与迁移码解码，若无口令裸奔将造成灾难性凭证泄露。
-   - 约束: 当 `TOTP_ACCESS_PASSWORD` 与 `TOTP_ACCESS_PASSWORD_HASH` 均未配置时，应用在加载期必须向 stderr 输出明确报错并抛出 `RuntimeError` 拒绝启动。
-   - 验证方式: 运行 `TOTP_ACCESS_PASSWORD= TOTP_ACCESS_PASSWORD_HASH= uv run --with-requirements requirements.txt python3 -c 'import app'`，退出码必须非 0 且 stderr 必须包含 `fail-closed`。
+1. **入口不设应用层口令，访问控制只靠反代内网 ACL**
+   - 理由: 对外入口 `http://100.64.0.88:5080` 由 OpenResty 只放行 ZeroTier `100.64.0.0/10` 与本机回环，且没有 `auth_basic`。应用层 Basic Auth 与这层 ACL 重复，又会让浏览器弹密码，违背该入口不要口令的要求。本工具仍处理 2FA 密钥，Secret 不落盘的约束见下一条。
+   - 约束: 应用不挂 HTTP Basic Auth，不读取访问口令环境变量，未配置口令也必须能 import 并提供页面。禁止用「空口令也算登录成功」假装去掉鉴权。限流、`/health`、favicon、路径穿越防护保持原样。
+   - 验证方式: 运行 `TOTP_ACCESS_PASSWORD= TOTP_ACCESS_PASSWORD_HASH= RATE_LIMIT_DB=/tmp/test_usage.db uv run --with-requirements requirements.txt python3 -c 'import app'`，退出码必须为 0。无 `Authorization` 时 `GET /`、`POST /decode`、`POST /generate`、`POST /generate/batch` 不得返回 401，也不得带认证挑战头。
 
 2. **Secret 绝不落盘与日志化**
    - 理由: 用户提供的 Base32 Secret Key 与迁移码仅在内存中即时参与 HMAC 计算，离开会话必须立即丢弃。
@@ -55,7 +55,7 @@ Google Authenticator 导出数据解码与 TOTP 动态码生成 Web 工具，基
 3. **改动验证必跑命令**:
    - 自动化测试回归:
      ```bash
-     TOTP_ACCESS_PASSWORD=test_auth_pwd_998 RATE_LIMIT_DB=/tmp/test_usage.db uv run --with pytest --with-requirements requirements.txt pytest
+     RATE_LIMIT_DB=/tmp/test_usage.db uv run --with pytest --with-requirements requirements.txt pytest
      ```
    - 凭据入库检查:
      ```bash
@@ -74,9 +74,9 @@ Google Authenticator 导出数据解码与 TOTP 动态码生成 Web 工具，基
 2. **反向代理图片上传 413 错误**:
    - 现象: OpenResty 默认 `client_max_body_size` 为 1MB，用户上传较高分辨率的二维码截图时反代直接拦截返回 413 Request Entity Too Large。
    - 规避: 反向代理配置 `deploy/openresty/authenticator-toolkit.conf` 必须保持 `client_max_body_size 20m;` 与 Flask 容器 `MAX_CONTENT_LENGTH (16MB)` 对齐并留有余量。
-3. **反向代理双重 Basic Auth 弹框**:
-   - 现象: 若反向代理层配置了 `auth_basic`，会与 Flask 应用层的 Basic Auth 叠加导致用户需输入两次密码。
-   - 规避: 反代层仅做 IP ACL 白名单控制（ZeroTier 与回环放行），鉴权统一收口在应用层（`Flask-HTTPAuth`）。
+3. **反向代理不要再叠加 auth_basic**:
+   - 现象: 若反向代理层配置 `auth_basic`，浏览器会弹出密码框。入口不设应用层口令，这与用户要求冲突。
+   - 规避: 反代只做 IP ACL 白名单（ZeroTier `100.64.0.0/10` 与回环放行）。入口不设应用层口令，访问控制只靠反代内网 ACL。不要把应用层 Basic Auth 加回去。
 4. **测试环境 SQLite 路径权限**:
    - 现象: 默认 `RATE_LIMIT_DB=/data/usage.db`，非 root 用户在本地运行测试时对宿主 `/data` 目录无写入权限导致测试失败。
    - 规避: 本地执行 pytest 时必须显式指定 `RATE_LIMIT_DB=/tmp/test_usage.db`。
@@ -88,3 +88,4 @@ Google Authenticator 导出数据解码与 TOTP 动态码生成 Web 工具，基
 - **2026-10-16**: 鉴权范围收敛。还原与鉴权无关的等价重构代码，保持 TOTP 算法层逐字节一致。
 - **2026-11-16**: 反代配置归档。将生产 OpenResty 反向代理配置归档于 `deploy/openresty/authenticator-toolkit.conf`。
 - **2026-11-16**: 仓库规范化改造。补齐 `.woodpecker.yml`、`AGENTS.md`、`.env.example`、`CHANGELOG.md`、`.editorconfig`、`.gitattributes` 与 `favicon.ico` 图标链；约束 pyotp 依赖版本防上游破坏性变更。
+- **2026-12-23**: 内网入口取消应用层 HTTP Basic Auth。入口不设应用层口令，访问控制只靠反代内网 ACL。未配置口令不再拒绝启动。限流、`/health`、favicon 与路径穿越防护保留。生产容器由验收方发布，本次不重启。

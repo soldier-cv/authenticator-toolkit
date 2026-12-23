@@ -14,7 +14,7 @@ steps:
       - sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
       - apt-get update -qq && apt-get install -y -qq --no-install-recommends libzbar0
       - pip install -q -i https://mirrors.aliyun.com/pypi/simple/ -r requirements.txt pytest
-      - TOTP_ACCESS_PASSWORD=ci_test_pwd RATE_LIMIT_DB=/tmp/ci_test.db pytest -q
+      - RATE_LIMIT_DB=/tmp/ci_test.db pytest -q
 
   - name: build-and-push
     image: docker:26-cli

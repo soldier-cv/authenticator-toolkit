@@ -9,7 +9,7 @@ Google Authenticator 数据解码与 TOTP 动态码生成工具，基于 Flask �
 | 功能 | 说明 |
 |------|------|
 | 🖥️ **Web 界面** | 基于 Flask 的现代化 Web UI，浏览器直接访问 |
-| 🔒 **访问鉴权** | HTTP Basic Auth 应用层鉴权，未配置口令拒绝启动（fail-closed） |
+| 🔒 **访问控制** | 入口不设应用层口令，访问控制只靠反代内网 ACL（ZeroTier `100.64.0.0/10` 与本机回环） |
 | 📷 **图片上传** | 直接上传二维码图片（支持 PNG/JPG，最大 16MB） |
 | 📋 **URI 粘贴** | 粘贴 `otpauth-migration://offline?data=...` URI |
 | ⌨️ **全局 Ctrl+V** | 页面任意位置粘贴，自动识别图片/文本并切换 Tab |
@@ -29,41 +29,31 @@ Google Authenticator 数据解码与 TOTP 动态码生成工具，基于 Flask �
 - **不在后端存储用户的 Secret** — Secret 仅在请求时用于计算，不写入任何数据库或文件
 - **Secret 不记录日志** — 所有计算在服务端完成后立即丢弃 Secret
 - **二维码在前端生成** — 生成二维码时 Secret 不发送到后端
-- **强制访问鉴权（Fail-Closed）** — 未配置口令时容器进程直接拒绝启动，不接受静默放行
+- **入口不设应用层口令** — 访问控制只靠反代内网 ACL；未配置口令也能启动并提供页面
 
-## 访问鉴权与安全机制
+## 访问控制
 
-### 1. 鉴权机制与路由保护
-- 系统采用成熟的 HTTP Basic Auth（RFC 7617）标准协议，使用 `Flask-HTTPAuth` 与 `werkzeug.security` 实现常量时间口令哈希校验。
-- 受保护路由：`/`（Web 界面）、`/decode`（解码）、`/generate`（生成动态码）、`/generate/batch`（批量生成）。
-- 免鉴权路由：`/health`（健康检查），响应体仅包含运行状态与限流器统计，不包含任何密钥与敏感字段。
-- 错误响应：未提供凭证或凭证错误均返回 HTTP 401 及标准 `WWW-Authenticate: Basic realm="Authenticator Toolkit"` 响应头，且两者返回的 JSON 响应体完全一致，无法通过响应推断用户名是否存在。
+入口不设应用层口令，访问控制只靠反代内网 ACL。应用不挂 HTTP Basic Auth，也不把空口令当成登录。
 
-### 2. Fail-Closed 启动拦截
-若环境变量中既未配置 `TOTP_ACCESS_PASSWORD` 也未配置 `TOTP_ACCESS_PASSWORD_HASH`，应用在导入启动阶段将立即输出明确错误信息至 stderr 并抛出 `RuntimeError` 拒绝启动。容器将无法正常启动且健康检查持续失败，防止因配置疏漏导致服务无鉴权暴露。
+### 1. 反代 ACL
+- OpenResty 监听 `5080`，只放行 ZeroTier 网段 `100.64.0.0/10` 与本机回环，其它来源返回 403。反代没有 `auth_basic`。
+- `GET /`、`POST /decode`、`POST /generate`、`POST /generate/batch` 不检查 `Authorization`。不带该头时返回业务响应，不返回 401，不发送认证挑战头。伪造的 `Authorization` 头被忽略。
+- `/health` 返回运行状态与限流器统计，不包含密钥或口令字段。
+
+### 2. 未配置口令也能启动
+应用不再读取访问口令环境变量。`TOTP_ACCESS_PASSWORD` 与 `TOTP_ACCESS_PASSWORD_HASH` 都未配置时，进程仍可 import 并提供页面。
 
 ### 3. 网络层收口与端口映射
 - 容器端口仅绑定宿主机本地回环地址 **`127.0.0.1:5081:5000`**，阻断来自外部网络的直连绕过风险。
 - 宿主机 5080 端口保留给反向代理服务监听，用户对外统一访问入口为 **`http://100.64.0.88:5080`**。
 
 ### 4. 手机浏览器访问说明
-使用手机浏览器（Safari / Chrome / Edge 等）访问 `http://100.64.0.88:5080` 时，浏览器会自动弹出系统原生 HTTP Basic 认证对话框。输入配置的用户名（默认 `admin`）与访问口令确认后，即可无缝进入 Web 界面使用所有功能。
+手机浏览器（Safari / Chrome / Edge 等）须先接入同一 ZeroTier 网络，再打开 `http://100.64.0.88:5080`。页面不再弹出应用层口令框。
 
-### 5. 口令轮换步骤
-当需要修改或轮换访问口令时，操作步骤如下：
-1. 编辑宿主机密钥配置文件（如 `/home/xl/.hermes/.secrets/authenticator-toolkit.env`），修改 `TOTP_ACCESS_PASSWORD` 或更新为新的哈希值；
-2. 在项目目录下执行以下命令重新加载环境变量并重启容器：
-   ```bash
-   docker compose up -d
-   ```
-3. 容器重启后新口令立即生效，无需重新构建镜像。
-
-### 6. Basic Auth 在非 HTTPS 下的风险与缓解
-- **潜在风险**：HTTP Basic Auth 凭证在传输过程中以 Base64 编码存放于 `Authorization` 请求头中，Base64 为可逆编码而非加密。若直接暴露在明文公网环境中，存在被中间人（MITM）嗅探与凭证劫持的风险。
-- **缓解与防护设计**：
-  1. **本地回环收口**：业务容器仅绑定 `127.0.0.1:5081`，外部任何未授权流量无法直接探测或连接后端容器；
-  2. **ZeroTier 底层全链路加密**：对外入口 `http://100.64.0.88:5080` 属于 ZeroTier 虚拟专用网络，节点间所有物理网络流量均经过 256 位端到端强加密（Salsa20/Poly1305），公网运营商及链路路由节点无法嗅探解密；
-  3. **反代与隧道承担 TLS**：若后续需通过公网域名提供服务，应由宿主机反向代理（Nginx / OpenResty）或隧道服务（如 Cloudflare Tunnel）负责 TLS 卸载与证书管理，应用层与反代层职责分离，避免单点脆弱。
+### 5. 传输路径
+- **本地回环收口**：业务容器仅绑定 `127.0.0.1:5081`，外部流量不能直接连接后端容器。
+- **ZeroTier 底层全链路加密**：对外入口 `http://100.64.0.88:5080` 属于 ZeroTier 虚拟专用网络，节点间流量经过端到端加密。
+- **反代与隧道承担 TLS**：若后续通过公网域名提供服务，由宿主机反向代理或隧道服务负责 TLS。那是另一层入口，不在本仓库把应用层口令加回去。
 
 ## 快速开始
 
@@ -79,24 +69,22 @@ docker compose up -d --build
 
 ```bash
 pip install -r requirements.txt
-export TOTP_ACCESS_USER=admin
-export TOTP_ACCESS_PASSWORD="your_password_here"
 python app.py
 ```
 
 ## API 使用
 
-> **提示**：所有 API 请求均需携带 Basic Auth 凭证（使用 `-u "username:password"` 或添加 `Authorization: Basic <base64>` 请求头）。
+业务接口不要求 `Authorization`。调用方须位于反代 ACL 放行的网络内。
 
 ### 解码 Google Authenticator 导出数据
 
 ```bash
 # 通过 URI 解码
-curl -u "admin:your_password_here" -X POST http://100.64.0.88:5080/decode \
+curl -X POST http://100.64.0.88:5080/decode \
   -F "uri=otpauth-migration://offline?data=CiIKCkhlbGwP..."
 
 # 通过图片解码
-curl -u "admin:your_password_here" -X POST http://100.64.0.88:5080/decode \
+curl -X POST http://100.64.0.88:5080/decode \
   -F "file=@qrcode.png"
 ```
 
@@ -121,12 +109,12 @@ curl -u "admin:your_password_here" -X POST http://100.64.0.88:5080/decode \
 
 ```bash
 # 使用默认参数（SHA1, 6位, 30秒）
-curl -u "admin:your_password_here" -X POST http://100.64.0.88:5080/generate \
+curl -X POST http://100.64.0.88:5080/generate \
   -H "Content-Type: application/json" \
   -d '{"secret": "JBSWY3DPEHPK3PXP"}'
 
 # 使用自定义参数
-curl -u "admin:your_password_here" -X POST http://100.64.0.88:5080/generate \
+curl -X POST http://100.64.0.88:5080/generate \
   -H "Content-Type: application/json" \
   -d '{
     "secret": "JBSWY3DPEHPK3PXP",
@@ -163,7 +151,7 @@ curl -u "admin:your_password_here" -X POST http://100.64.0.88:5080/generate \
 一次请求生成多个 Secret 的动态码，批量请求只计一次速率限制。
 
 ```bash
-curl -u "admin:your_password_here" -X POST http://100.64.0.88:5080/generate/batch \
+curl -X POST http://100.64.0.88:5080/generate/batch \
   -H "Content-Type: application/json" \
   -d '{
     "items": [
@@ -221,7 +209,6 @@ curl -u "admin:your_password_here" -X POST http://100.64.0.88:5080/generate/batc
 |------------|------|
 | `200` | 成功 |
 | `400` | 请求参数错误（缺少参数、格式无效等） |
-| `401` | 未提供鉴权凭证或凭证错误（WWW-Authenticate: Basic） |
 | `429` | 超出速率限制，响应中包含 `retry_after` 字段 |
 | `500` | 服务器内部错误 |
 
@@ -257,9 +244,9 @@ curl -u "admin:your_password_here" -X POST http://100.64.0.88:5080/generate/batc
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `PORT` | 5000 | 服务端口 |
-| `TOTP_ACCESS_USER` | `admin` | HTTP Basic Auth 用户名（strip 为空则回退 admin） |
-| `TOTP_ACCESS_PASSWORD` | - | HTTP Basic Auth 访问口令（无默认值，未配置则拒绝启动） |
-| `TOTP_ACCESS_PASSWORD_HASH` | - | HTTP Basic Auth 访问口令哈希（可选，werkzeug 格式） |
+| `TOTP_ACCESS_USER` | - | 已停用。入口不设应用层口令，应用不再读取 |
+| `TOTP_ACCESS_PASSWORD` | - | 已停用。未配置不再拒绝启动 |
+| `TOTP_ACCESS_PASSWORD_HASH` | - | 已停用。访问控制只靠反代内网 ACL |
 | `RATE_LIMIT_DAILY` | 50 | 每日请求上限 |
 | `RATE_LIMIT_DB` | /data/usage.db | SQLite 数据库路径 |
 
@@ -270,9 +257,9 @@ curl -u "admin:your_password_here" -X POST http://100.64.0.88:5080/generate/batc
 - **上传二维码图片返回 413 Request Entity Too Large**:
   - 原因: 反向代理（OpenResty/Nginx）默认限制请求体为 1MB。
   - 解决: 确认反代配置中已包含 `client_max_body_size 20m;`（见 [authenticator-toolkit.conf](file:///opt/code/authenticator-toolkit-repo/deploy/openresty/authenticator-toolkit.conf)）。
-- **容器无法启动（Fail-Closed 拦截）**:
-  - 原因: 环境变量中未提供 `TOTP_ACCESS_PASSWORD` 或 `TOTP_ACCESS_PASSWORD_HASH`。
-  - 解决: 检查 `env_file`（如 `/home/xl/.hermes/.secrets/authenticator-toolkit.env`）是否配置有效口令。
+- **内网打不开页面**:
+  - 原因: 出口只对 ZeroTier `100.64.0.0/10` 与本机回环放行。应用不再因为缺少口令拒绝启动，也不再弹应用层口令。
+  - 解决: 从已加入该 ZeroTier 网络的客户端访问 `http://100.64.0.88:5080`，或在宿主机经反代回环访问。
 - **每日限流配额耗尽（HTTP 429）**:
   - 原因: 单个客户端 IP 达到每日请求限额（默认 50 次）。
   - 解决: 每日 UTC 00:00 自动重置计数；可通过调整 `RATE_LIMIT_DAILY` 环境变量提升限额。
@@ -283,7 +270,6 @@ curl -u "admin:your_password_here" -X POST http://100.64.0.88:5080/generate/batc
 
 - Protobuf 定义来自 [Aegis](https://github.com/beemdevelopment/Aegis/pull/406/files)
 - Base32 格式规范: [RFC 3548](https://tools.ietf.org/html/rfc3548)
-- HTTP 基础认证规范: [RFC 7617](https://tools.ietf.org/html/rfc7617)
 
 ## License
 
