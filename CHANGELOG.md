@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- 「生成动态码」页 Secret Key 旁增加「一键生成」。浏览器内用 Web Crypto 生成 160 bit、32 位无填充 Base32 密钥，不新增服务端接口。
 - 补齐站点图标 `static/favicon.ico`、`static/favicon.svg` 与根路径 `favicon.ico`，并在 `templates/index.html` 与 `app.py` 中接入免鉴权路由。
 - 补齐标准化仓库工程配置：`.editorconfig`、`.gitattributes`、`.gitignore` 强化。
 - 补齐 `.env.example` 环境变量配置模板（无敏感信息，纯中文注释说明）。

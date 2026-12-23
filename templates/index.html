@@ -381,6 +381,23 @@
             grid-template-columns: 1fr 1fr;
             gap: 0.75rem;
         }
+        .secret-input-row {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+        }
+        .secret-input-row .form-input {
+            flex: 1 1 12rem;
+            width: auto;
+            min-width: 0;
+        }
+        .secret-input-row .btn {
+            margin-top: 0;
+            flex: 0 0 auto;
+            white-space: nowrap;
+        }
+        #genSecretHint:empty { display: none; }
 
         /* TOTP result display */
         .totp-result {
@@ -640,7 +657,11 @@
             <div id="tab-generate" class="tab-content">
                 <div class="form-group">
                     <label class="form-label" for="genSecret">Secret Key（必填）</label>
-                    <input class="form-input" type="text" id="genSecret" placeholder="输入 Base32 编码的密钥" autocomplete="off" spellcheck="false">
+                    <div class="secret-input-row">
+                        <input class="form-input" type="text" id="genSecret" placeholder="输入 Base32 编码的密钥" autocomplete="off" spellcheck="false">
+                        <button type="button" class="btn btn-outline" id="genSecretBtn" onclick="fillGeneratedSecret()">一键生成</button>
+                    </div>
+                    <p class="batch-hint" id="genSecretHint"></p>
                 </div>
                 <div class="form-row">
                     <div class="form-group">
@@ -751,6 +772,7 @@ MyAccount:GEZDGNBVGY3TQOJQ"></textarea>
         </div>
     </div>
 
+    <script src="/static/secret-gen.js"></script>
     <script>
         // ===== Tab switching =====
         function switchTab(tab, btnEl) {
@@ -973,6 +995,38 @@ MyAccount:GEZDGNBVGY3TQOJQ"></textarea>
         // ===== TOTP Generate (single) =====
         let totpTimer = null;
         let currentTOTPParams = null;
+        let totpEpoch = 0;
+
+        function clearStaleTotp() {
+            totpEpoch += 1;
+            currentTOTPParams = null;
+            if (totpTimer) {
+                clearInterval(totpTimer);
+                totpTimer = null;
+            }
+            const result = document.getElementById('totpResult');
+            if (result) result.style.display = 'none';
+            const code = document.getElementById('totpCode');
+            if (code) code.textContent = '';
+            const qrModal = document.getElementById('qrModal');
+            if (qrModal) qrModal.classList.remove('active');
+            const qrDisplay = document.getElementById('qrDisplay');
+            if (qrDisplay) qrDisplay.innerHTML = '';
+        }
+
+        function fillGeneratedSecret() {
+            let secret;
+            try {
+                secret = generateBase32Secret();
+            } catch (err) {
+                alert('无法生成密钥：当前环境没有可用的安全随机数，已拒绝生成。请换用支持 Web Crypto 的浏览器后再试。');
+                return;
+            }
+            document.getElementById('genSecret').value = secret;
+            clearStaleTotp();
+            const hint = document.getElementById('genSecretHint');
+            if (hint) hint.textContent = '已生成新密钥。旧动态码已清除，不再自动刷新。';
+        }
 
         async function generateTOTP() {
             const secret = document.getElementById('genSecret').value.trim();
@@ -981,6 +1035,7 @@ MyAccount:GEZDGNBVGY3TQOJQ"></textarea>
                 return;
             }
 
+            const epoch = totpEpoch;
             const algorithm = document.getElementById('genAlgo').value;
             const digits = document.getElementById('genDigits').value;
             const period = document.getElementById('genPeriod').value;
@@ -996,6 +1051,7 @@ MyAccount:GEZDGNBVGY3TQOJQ"></textarea>
                     body: JSON.stringify({ secret, algorithm, digits: parseInt(digits), period: parseInt(period) })
                 });
                 const data = await response.json();
+                if (epoch !== totpEpoch) return;
 
                 if (data.error) {
                     alert('错误: ' + data.error);
@@ -1012,6 +1068,7 @@ MyAccount:GEZDGNBVGY3TQOJQ"></textarea>
 
                 startCountdown(data.remaining_seconds, data.period);
             } catch (err) {
+                if (epoch !== totpEpoch) return;
                 alert('网络错误: ' + err.message);
             } finally {
                 btn.disabled = false;
@@ -1026,6 +1083,11 @@ MyAccount:GEZDGNBVGY3TQOJQ"></textarea>
             updateCountdownUI(sec, period);
 
             totpTimer = setInterval(() => {
+                if (!currentTOTPParams) {
+                    clearInterval(totpTimer);
+                    totpTimer = null;
+                    return;
+                }
                 sec--;
                 if (sec <= 0) {
                     // Auto-regenerate
@@ -1054,7 +1116,9 @@ MyAccount:GEZDGNBVGY3TQOJQ"></textarea>
 
         async function regenerateTOTP() {
             if (!currentTOTPParams) return;
-            const { secret, algorithm, digits, period } = currentTOTPParams;
+            const epoch = totpEpoch;
+            const params = currentTOTPParams;
+            const { secret, algorithm, digits, period } = params;
 
             try {
                 const response = await fetch('/generate', {
@@ -1063,9 +1127,11 @@ MyAccount:GEZDGNBVGY3TQOJQ"></textarea>
                     body: JSON.stringify({ secret, algorithm, digits: parseInt(digits), period: parseInt(period) })
                 });
                 const data = await response.json();
+                if (epoch !== totpEpoch || currentTOTPParams !== params) return;
 
                 if (data.error) {
                     clearInterval(totpTimer);
+                    totpTimer = null;
                     document.getElementById('totpCode').textContent = '--- ---';
                     return;
                 }
@@ -1073,7 +1139,9 @@ MyAccount:GEZDGNBVGY3TQOJQ"></textarea>
                 document.getElementById('totpCode').textContent = data.code;
                 startCountdown(data.remaining_seconds, data.period);
             } catch (err) {
+                if (epoch !== totpEpoch || currentTOTPParams !== params) return;
                 clearInterval(totpTimer);
+                totpTimer = null;
             }
         }
 

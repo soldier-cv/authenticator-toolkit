@@ -15,6 +15,7 @@ Google Authenticator 数据解码与 TOTP 动态码生成工具，基于 Flask �
 | ⌨️ **全局 Ctrl+V** | 页面任意位置粘贴，自动识别图片/文本并切换 Tab |
 | 🔌 **REST API** | `POST /decode`、`POST /generate`、`POST /generate/batch` 接口 |
 | 🔑 **TOTP 生成** | 根据 Secret Key 生成 TOTP 动态验证码，支持倒计时和自动刷新 |
+| 🎲 **一键生成密钥** | 生成动态码页可在浏览器内用 Web Crypto 生成 160 bit Base32 密钥，不请求服务端 |
 | 📦 **批量生成** | 批量生成多个 Secret 的动态码，一次性验证多个账户 |
 | 📱 **二维码生成** | 前端生成 otpauth 二维码，可下载导入其他验证器 |
 | 🐳 **Docker 部署** | docker-compose 一键部署，支持挂载目录 |

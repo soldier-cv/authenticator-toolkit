@@ -80,6 +80,9 @@ Google Authenticator 导出数据解码与 TOTP 动态码生成 Web 工具，基
 4. **测试环境 SQLite 路径权限**:
    - 现象: 默认 `RATE_LIMIT_DB=/data/usage.db`，非 root 用户在本地运行测试时对宿主 `/data` 目录无写入权限导致测试失败。
    - 规避: 本地执行 pytest 时必须显式指定 `RATE_LIMIT_DB=/tmp/test_usage.db`。
+5. **Base32 密钥不要用「丢弃 >= 248」做拒绝采样**:
+   - 现象: 256 能被 32 整除，单个随机字节映射到 32 个 Base32 符号时本来就没有取模偏差。若只留下 `< 248` 的字节再 `% 32`，下标 0–23 会出现 8 次、24–31 只出现 7 次，分布被削弱，也不再是完整的 160 bit。
+   - 规避: 一键生成在浏览器里用 `crypto.getRandomValues` 取 20 字节，按 RFC 4648 每 5 字节编 8 个字符（字母表 A-Z2-7，无 `=`）。不要为了“避免偏差”丢弃 `>= 248` 的字节。没有 `crypto.getRandomValues`，或该函数在页面加载后被换成别的实现时，直接拒绝生成，不要改用 `Math.random`。
 
 ## 5. 需求台账 / 决策日志
 
@@ -89,3 +92,4 @@ Google Authenticator 导出数据解码与 TOTP 动态码生成 Web 工具，基
 - **2026-11-16**: 反代配置归档。将生产 OpenResty 反向代理配置归档于 `deploy/openresty/authenticator-toolkit.conf`。
 - **2026-11-16**: 仓库规范化改造。补齐 `.woodpecker.yml`、`AGENTS.md`、`.env.example`、`CHANGELOG.md`、`.editorconfig`、`.gitattributes` 与 `favicon.ico` 图标链；约束 pyotp 依赖版本防上游破坏性变更。
 - **2026-12-23**: 内网入口取消应用层 HTTP Basic Auth。入口不设应用层口令，访问控制只靠反代内网 ACL。未配置口令不再拒绝启动。限流、`/health`、favicon 与路径穿越防护保留。生产容器由验收方发布，本次不重启。
+- **2026-12-23**: 「生成动态码」的 Secret Key 在浏览器内一键生成。种子只在用户自己的页面里产生，不新增服务端生成接口，因此不多一次往返、不占用 `/generate` 限流额度，服务端也不会在生成当下看见这把测试密钥。20 字节来自 `crypto.getRandomValues`，再编成 32 位无填充 Base32。
