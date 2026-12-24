@@ -1,277 +1,141 @@
 # Authenticator Toolkit
 
-> **Note:** This project and I are in no way affiliated with Google.
+Google Authenticator 导出数据解码与 TOTP 动态码生成 Web 工具：支持上传二维码截图或粘贴迁移 URI 提取 Secret，并可一键生成随机 Base32 密钥与离线二维码。
 
-Google Authenticator 数据解码与 TOTP 动态码生成工具，基于 Flask 的 Web UI。
+> **声明**：本项目与 Google 无任何隶属或关联关系（Not affiliated with Google）。
 
-## 功能特性
+![License](https://img.shields.io/github/license/soldier-cv/authenticator-toolkit)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
+![Flask](https://img.shields.io/badge/Flask-Web%20UI-000000?logo=flask&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)
 
-| 功能 | 说明 |
-|------|------|
-| 🖥️ **Web 界面** | 基于 Flask 的现代化 Web UI，浏览器直接访问 |
-| 🔒 **访问控制** | 入口不设应用层口令，访问控制只靠反代内网 ACL（ZeroTier `100.64.0.0/10` 与本机回环） |
-| 📷 **图片上传** | 直接上传二维码图片（支持 PNG/JPG，最大 16MB） |
-| 📋 **URI 粘贴** | 粘贴 `otpauth-migration://offline?data=...` URI |
-| ⌨️ **全局 Ctrl+V** | 页面任意位置粘贴，自动识别图片/文本并切换 Tab |
-| 🔌 **REST API** | `POST /decode`、`POST /generate`、`POST /generate/batch` 接口 |
-| 🔑 **TOTP 生成** | 根据 Secret Key 生成 TOTP 动态验证码，支持倒计时和自动刷新 |
-| 🎲 **一键生成密钥** | 生成动态码页可在浏览器内用 Web Crypto 生成 160 bit Base32 密钥，不请求服务端 |
-| 📦 **批量生成** | 批量生成多个 Secret 的动态码，一次性验证多个账户 |
-| 📱 **二维码生成** | 前端生成 otpauth 二维码，可下载导入其他验证器 |
-| 🐳 **Docker 部署** | docker-compose 一键部署，支持挂载目录 |
-| 🐍 **纯 Python** | 手动解码 protobuf，无需安装 grpcio-tools |
-| 🎨 **莫兰迪色系 UI** | Material Design 3 风格，柔和自然色调 |
-| 🌐 **中文界面** | 全中文化 Web 界面 |
-| 🛡️ **速率限制** | IP 级限流（每天50次），SQLite 存储 |
-| 📊 **用量统计** | 自动记录每个 IP 的请求次数，跨天自动清零 |
+![Authenticator Toolkit 主界面](docs/screenshots/ui-main.png)
 
-## 安全原则
+**获取与入口**：[克隆源码](#快速开始) · [部署与 REST API 文档](docs/deployment.md) · [更新日志](CHANGELOG.md)
 
-- **不在后端存储用户的 Secret** — Secret 仅在请求时用于计算，不写入任何数据库或文件
-- **Secret 不记录日志** — 所有计算在服务端完成后立即丢弃 Secret
-- **二维码在前端生成** — 生成二维码时 Secret 不发送到后端
-- **入口不设应用层口令** — 访问控制只靠反代内网 ACL；未配置口令也能启动并提供页面
+---
 
-## 访问控制
+## 核心特性
 
-入口不设应用层口令，访问控制只靠反代内网 ACL。应用不挂 HTTP Basic Auth，也不把空口令当成登录。
+- **双模式解码迁移数据**：支持直接上传 Google Authenticator 导出的二维码图片（PNG / JPG / BMP / WebP，最大 16MB），或粘贴 `otpauth-migration://offline?data=...` URI，页面任意位置支持 `Ctrl+V` 全局粘贴自动识别。
+- **TOTP 动态码生成与批量验证**：支持自定义算法（SHA1 / SHA256 / SHA512 / MD5）、位数（6–8 位）和周期，带实时倒计时刷新，并支持单次批量生成最多 20 个账号的动态码。
+- **纯前端密钥与二维码生成**：浏览器内通过 Web Crypto 一键生成 160-bit 随机 Base32 密钥，前端离线渲染 `otpauth://` 二维码，不向后端发送密钥。
+- **不落盘 Secret**：服务端仅在内存完成计算并立即丢弃，不写入数据库、文件或日志。
+- **开箱 REST API + 限流**：提供 `/decode`、`/generate`、`/generate/batch` 接口，内置基于 SQLite 的 IP 每日速率限制。
 
-### 1. 反代 ACL
-- OpenResty 监听 `5080`，只放行 ZeroTier 网段 `100.64.0.0/10` 与本机回环，其它来源返回 403。反代没有 `auth_basic`。
-- `GET /`、`POST /decode`、`POST /generate`、`POST /generate/batch` 不检查 `Authorization`。不带该头时返回业务响应，不返回 401，不发送认证挑战头。伪造的 `Authorization` 头被忽略。
-- `/health` 返回运行状态与限流器统计，不包含密钥或口令字段。
+---
 
-### 2. 未配置口令也能启动
-应用不再读取访问口令环境变量。`TOTP_ACCESS_PASSWORD` 与 `TOTP_ACCESS_PASSWORD_HASH` 都未配置时，进程仍可 import 并提供页面。
+## 是什么
 
-### 3. 网络层收口与端口映射
-- 容器端口仅绑定宿主机本地回环地址 **`127.0.0.1:5081:5000`**，阻断来自外部网络的直连绕过风险。
-- 宿主机 5080 端口保留给反向代理服务监听，用户对外统一访问入口为 **`http://100.64.0.88:5080`**。
+适合需要从 Google Authenticator 迁移账号到其他验证器（如 1Password、Bitwarden、KeePass、Aegis）、批量核对多账号 TOTP 动态码，或在本地/内网快速生成测试密钥的个人与开发者。
 
-### 4. 手机浏览器访问说明
-手机浏览器（Safari / Chrome / Edge 等）须先接入同一 ZeroTier 网络，再打开 `http://100.64.0.88:5080`。页面不再弹出应用层口令框。
+**明确不做什么**：
 
-### 5. 传输路径
-- **本地回环收口**：业务容器仅绑定 `127.0.0.1:5081`，外部流量不能直接连接后端容器。
-- **ZeroTier 底层全链路加密**：对外入口 `http://100.64.0.88:5080` 属于 ZeroTier 虚拟专用网络，节点间流量经过端到端加密。
-- **反代与隧道承担 TLS**：若后续通过公网域名提供服务，由宿主机反向代理或隧道服务负责 TLS。那是另一层入口，不在本仓库把应用层口令加回去。
+- **不做云端账号管家**：不保存任何用户的 Secret，也不提供账号同步。
+- **不内置应用层登录鉴权**：适合本机或受控内网使用；如需多人内网共享，请通过反向代理 ACL 控制访问。
+
+---
 
 ## 快速开始
 
-```bash
-# Docker 部署（端口绑定 127.0.0.1:5081:5000，密钥来自 env_file）
-docker compose up -d --build
-
-# 对外统一入口（通过反向代理）
-# http://100.64.0.88:5080
-```
-
-### 手动运行
+### 方式一：Docker 运行（推荐，零系统依赖）
 
 ```bash
-pip install -r requirements.txt
-python app.py
+git clone https://github.com/soldier-cv/authenticator-toolkit.git
+cd authenticator-toolkit
+docker build -t authenticator-toolkit .
+docker run -d \
+  --name authenticator-toolkit \
+  -p 127.0.0.1:5000:5000 \
+  -v "$(pwd)/data:/data" \
+  authenticator-toolkit
 ```
 
-## API 使用
+### 方式二：本地 Python 运行
 
-业务接口不要求 `Authorization`。调用方须位于反代 ACL 放行的网络内。
-
-### 解码 Google Authenticator 导出数据
+> 若需使用「上传二维码图片解码」功能，Linux / macOS 需先安装系统库 `libzbar0`（例如 Debian/Ubuntu 执行 `sudo apt install libzbar0`，macOS 执行 `brew install zbar`）。仅粘贴 URI 或生成 TOTP 无需该库。
 
 ```bash
-# 通过 URI 解码
-curl -X POST http://100.64.0.88:5080/decode \
-  -F "uri=otpauth-migration://offline?data=CiIKCkhlbGwP..."
-
-# 通过图片解码
-curl -X POST http://100.64.0.88:5080/decode \
-  -F "file=@qrcode.png"
+git clone https://github.com/soldier-cv/authenticator-toolkit.git
+cd authenticator-toolkit
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+RATE_LIMIT_DB=./data/usage.db .venv/bin/python app.py
 ```
 
-#### 响应示例
+### 验证与 3 步使用
 
-```json
-{
-  "accounts": [
-    {
-      "name": "alice@example.com",
-      "issuer": "Google",
-      "secret_base32": "JBSWY3DPEHPK3PXP",
-      "algorithm": "SHA1",
-      "digits": 6,
-      "type": "TOTP"
-    }
-  ]
-}
-```
+服务启动后，在浏览器打开 `http://localhost:5000`（健康检查 `GET http://localhost:5000/health` 返回 `200` 即正常）：
 
-### 生成单个 TOTP 动态码
+1. **导出数据**：在手机 Google Authenticator 中依次进入「转移账号 → 导出账号」，截图保存导出的二维码（或用扫码工具读取出 `otpauth-migration://offline?data=...` 文本）。
+2. **解码提取 Secret**：在网页「上传二维码」或「粘贴 URI」标签页中上传图片、粘贴文本，或直接在页面按 `Ctrl+V`，点击「提取密钥」即可得到各账号的 Base32 Secret。
+3. **生成与迁移 TOTP**：切换到「生成动态码」页输入 Secret 验证动态码，或点击一键生成随机 Base32 密钥并下载前端生成的二维码导入其他验证器。
+
+---
+
+## 部署
+
+推荐将容器端口仅绑定宿主机回环地址（`127.0.0.1:5000:5000`），并挂载持久化目录保存 SQLite 限流记录：
 
 ```bash
-# 使用默认参数（SHA1, 6位, 30秒）
-curl -X POST http://100.64.0.88:5080/generate \
-  -H "Content-Type: application/json" \
-  -d '{"secret": "JBSWY3DPEHPK3PXP"}'
-
-# 使用自定义参数
-curl -X POST http://100.64.0.88:5080/generate \
-  -H "Content-Type: application/json" \
-  -d '{
-    "secret": "JBSWY3DPEHPK3PXP",
-    "algorithm": "SHA256",
-    "digits": 8,
-    "period": 60
-  }'
+docker run -d --restart unless-stopped \
+  --name authenticator-toolkit \
+  -p 127.0.0.1:5000:5000 \
+  -e RATE_LIMIT_DAILY=50 \
+  -v /path/to/data:/data \
+  authenticator-toolkit
 ```
 
-#### 请求参数
+若通过 OpenResty / Nginx 提供内网访问，请务必：
 
-| 参数 | 类型 | 必需 | 默认值 | 说明 |
-|------|------|------|--------|------|
-| `secret` | string | 是 | - | Base32 编码的 Secret Key |
-| `algorithm` | string | 否 | SHA1 | 算法：SHA1, SHA256, SHA512, MD5 |
-| `digits` | integer | 否 | 6 | 验证码位数：6, 7, 8 |
-| `period` | integer | 否 | 30 | 有效期（秒）：1-300 |
+1. 在反代层配置 **IP / VPN 网段 ACL**（仅放行受信内网与本机回环）。
+2. 设置 `client_max_body_size 20m;`，否则上传较大二维码截图会触发 `413 Request Entity Too Large`。
 
-#### 响应示例
+完整的 OpenResty 配置示例、内网 ACL 说明与 REST API 文档见 [docs/deployment.md](docs/deployment.md) 和 [deploy/openresty/authenticator-toolkit.conf](deploy/openresty/authenticator-toolkit.conf)。
 
-```json
-{
-  "code": "123456",
-  "algorithm": "SHA1",
-  "digits": 6,
-  "period": 30,
-  "remaining_seconds": 25,
-  "remaining_percent": 83.3
-}
-```
+---
 
-### 批量生成 TOTP 动态码
+## 配置
 
-一次请求生成多个 Secret 的动态码，批量请求只计一次速率限制。
-
-```bash
-curl -X POST http://100.64.0.88:5080/generate/batch \
-  -H "Content-Type: application/json" \
-  -d '{
-    "items": [
-      {"secret": "JBSWY3DPEHPK3PXP"},
-      {"secret": "GEZDGNBVGY3TQOJQ", "algorithm": "SHA256", "digits": 8},
-      {"secret": "INVALID_KEY"}
-    ]
-  }'
-```
-
-#### 请求参数
-
-| 参数 | 类型 | 必需 | 说明 |
-|------|------|------|------|
-| `items` | array | 是 | Secret 列表，最多 20 个 |
-| `items[].secret` | string | 是 | Base32 编码的 Secret Key |
-| `items[].algorithm` | string | 否 | 算法，默认 SHA1 |
-| `items[].digits` | integer | 否 | 位数，默认 6 |
-| `items[].period` | integer | 否 | 周期（秒），默认 30 |
-
-#### 响应示例
-
-```json
-{
-  "results": [
-    {
-      "index": 0,
-      "code": "123456",
-      "algorithm": "SHA1",
-      "digits": 6,
-      "period": 30,
-      "remaining_seconds": 25,
-      "remaining_percent": 83.3
-    },
-    {
-      "index": 1,
-      "code": "12345678",
-      "algorithm": "SHA256",
-      "digits": 8,
-      "period": 30,
-      "remaining_seconds": 18,
-      "remaining_percent": 60.0
-    },
-    {
-      "index": 2,
-      "error": "Invalid secret key format (must be base32 encoded)"
-    }
-  ]
-}
-```
-
-### 错误码说明
-
-| HTTP 状态码 | 说明 |
-|------------|------|
-| `200` | 成功 |
-| `400` | 请求参数错误（缺少参数、格式无效等） |
-| `429` | 超出速率限制，响应中包含 `retry_after` 字段 |
-| `500` | 服务器内部错误 |
-
-#### 错误响应格式
-
-```json
-{
-  "error": "错误描述信息"
-}
-```
-
-速率限制错误：
-
-```json
-{
-  "error": "Daily limit reached (50/day)",
-  "limits": {"daily": "50/50"},
-  "retry_after": "tomorrow"
-}
-```
-
-## 部署结构
-
-```
-/opt/code/authenticator-toolkit/   # 项目代码
-/data/authenticator-toolkit/       # 挂载目录（SQLite 数据等）
-```
-
-## 配置项
-
-通过环境变量配置（可在 docker-compose.yml、env_file 或宿主环境中设置）：
+通过环境变量配置（完整模板见 [.env.example](.env.example)）：
 
 | 变量 | 默认值 | 说明 |
-|------|--------|------|
-| `PORT` | 5000 | 服务端口 |
-| `TOTP_ACCESS_USER` | - | 已停用。入口不设应用层口令，应用不再读取 |
-| `TOTP_ACCESS_PASSWORD` | - | 已停用。未配置不再拒绝启动 |
-| `TOTP_ACCESS_PASSWORD_HASH` | - | 已停用。访问控制只靠反代内网 ACL |
-| `RATE_LIMIT_DAILY` | 50 | 每日请求上限 |
-| `RATE_LIMIT_DB` | /data/usage.db | SQLite 数据库路径 |
+| --- | --- | --- |
+| `PORT` | `5000` | 服务监听端口 |
+| `RATE_LIMIT_DAILY` | `50` | 单 IP 每日请求次数上限（UTC 00:00 自动重置） |
+| `RATE_LIMIT_DB` | `/data/usage.db` | 限流统计 SQLite 数据库文件路径 |
 
-配置模板参见 [.env.example](file:///opt/code/authenticator-toolkit-repo/.env.example)。
+> 历史版本曾使用的 `TOTP_ACCESS_*` 口令环境变量已停用，详见 [docs/deployment.md](docs/deployment.md#已停用环境变量)。
 
-## 已知限制 / 故障排查
+---
 
-- **上传二维码图片返回 413 Request Entity Too Large**:
-  - 原因: 反向代理（OpenResty/Nginx）默认限制请求体为 1MB。
-  - 解决: 确认反代配置中已包含 `client_max_body_size 20m;`（见 [authenticator-toolkit.conf](file:///opt/code/authenticator-toolkit-repo/deploy/openresty/authenticator-toolkit.conf)）。
-- **内网打不开页面**:
-  - 原因: 出口只对 ZeroTier `100.64.0.0/10` 与本机回环放行。应用不再因为缺少口令拒绝启动，也不再弹应用层口令。
-  - 解决: 从已加入该 ZeroTier 网络的客户端访问 `http://100.64.0.88:5080`，或在宿主机经反代回环访问。
-- **每日限流配额耗尽（HTTP 429）**:
-  - 原因: 单个客户端 IP 达到每日请求限额（默认 50 次）。
-  - 解决: 每日 UTC 00:00 自动重置计数；可通过调整 `RATE_LIMIT_DAILY` 环境变量提升限额。
-- **PyOTP 依赖兼容性**:
-  - 说明: Google Authenticator 大量主流服务导出 16 字符 Base32 密钥（10 字节 / 80 bits），项目显式锁定 `pyotp>=2.9.0,<2.11.0`，请勿升级至引入 NIST SP 800-63B 112 位硬校验的上游 2.11+ 版本。
+## 已知限制
 
-## References
+- **无内置应用层鉴权**：应用本身不校验口令，**请勿将端口直接暴露到公网**，务必置于本机或反代内网 ACL / TLS 之后。
+- **上传大图 413 报错**：反向代理默认请求体上限通常为 1MB，需显式配置 `client_max_body_size 20m;`。
+- **IP 每日限流**：默认单 IP 每天 50 次（批量接口计 1 次），超限返回 `429`，可通过 `RATE_LIMIT_DAILY` 调整。
+- **`pyotp` 版本锁定**：大量主流服务导出的密钥为 16 字符（80-bit）Base32，本项目显式锁定 `pyotp>=2.9.0,<2.11.0`，请勿升级至启用 112-bit 硬校验的 `2.11+` 版本。
+- **图片解码原生依赖**：本地 Python 运行上传图片识别依赖系统 `libzbar0`，Docker 镜像已内置该依赖。
 
-- Protobuf 定义来自 [Aegis](https://github.com/beemdevelopment/Aegis/pull/406/files)
-- Base32 格式规范: [RFC 3548](https://tools.ietf.org/html/rfc3548)
+---
 
-## License
+## 文档与开发
 
-MIT
+- [docs/deployment.md](docs/deployment.md)：反向代理 ACL 部署方案、REST API 完整接口文档与错误码说明
+- [deploy/openresty/authenticator-toolkit.conf](deploy/openresty/authenticator-toolkit.conf)：OpenResty 反向代理配置示例
+- [.env.example](.env.example)：环境变量模板
+- [CHANGELOG.md](CHANGELOG.md)：版本变更记录
+
+本地运行测试：
+
+```bash
+pytest
+node --test tests/secret-gen.test.js
+```
+
+---
+
+## 许可与致谢
+
+- 本项目基于 [MIT License](LICENSE) 开源。
+- Protobuf 迁移结构定义参考 [Aegis](https://github.com/beemdevelopment/Aegis/pull/406/files)，Base32 规范遵循 [RFC 3548](https://tools.ietf.org/html/rfc3548)。
